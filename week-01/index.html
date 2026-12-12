@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>불꽃놀이</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #05060f; }
+  body { font-family: "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; color: #fff; user-select: none; }
+  canvas { display: block; cursor: crosshair; touch-action: none; }
+
+  .guide {
+    position: fixed; top: 18px; left: 50%; transform: translateX(-50%);
+    padding: 10px 20px; border-radius: 999px;
+    background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.15);
+    font-size: 15px; letter-spacing: 0.02em; white-space: nowrap;
+    pointer-events: none; transition: opacity 0.8s;
+  }
+  .guide b { color: #ffd76a; font-weight: 700; }
+
+  .hud {
+    position: fixed; left: 20px; bottom: 20px; pointer-events: none;
+    font-size: 14px; line-height: 1.6;
+  }
+  .meter {
+    width: 180px; height: 10px; margin-top: 6px; border-radius: 5px;
+    background: rgba(255,255,255,0.12); overflow: hidden;
+  }
+  .meter > div {
+    height: 100%; width: 0%;
+    background: linear-gradient(90deg, #6ad7ff, #ff6ad5, #ffd76a);
+    transition: width 0.1s linear;
+  }
+  .combo {
+    position: fixed; right: 24px; bottom: 16px; pointer-events: none;
+    font-size: 42px; font-weight: 800; opacity: 0; transition: opacity 0.3s;
+  }
+</style>
+</head>
+<body>
+<canvas id="sky"></canvas>
+
+<div class="guide" id="guide">🎆 화면을 <b>클릭</b>하면 불꽃이 터져요 · <b>빠르게 여러 번</b> 누르면 점점 커져요!</div>
+
+<div class="hud">
+  <div>터뜨린 불꽃: <span id="count">0</span>개</div>
+  <div>불꽃 크기</div>
+  <div class="meter"><div id="power"></div></div>
+</div>
+<div class="combo" id="combo"></div>
+
+<script>
+const canvas = document.getElementById('sky');
+const ctx = canvas.getContext('2d');
+const guideEl = document.getElementById('guide');
+const countEl = document.getElementById('count');
+const powerEl = document.getElementById('power');
+const comboEl = document.getElementById('combo');
+
+let W, H;
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = W * dpr; canvas.height = H * dpr;
+  canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = '#05060f';
+  ctx.fillRect(0, 0, W, H);
+}
+window.addEventListener('resize', resize);
+resize();
+
+// ---------- 색: 매번 다르게 (황금각만큼 색상환을 돌려서 겹치지 않게) ----------
+let hue = Math.random() * 360;
+function nextHue() {
+  hue = (hue + 137.508) % 360;
+  return hue;
+}
+
+// ---------- 많이 누를수록 커지는 힘 ----------
+let combo = 0;          // 연속으로 누른 횟수
+let power = 0;          // 0 ~ 1, 시간이 지나면 천천히 줄어듦
+let lastClick = 0;
+const COMBO_WINDOW = 900; // 이 시간(ms) 안에 다시 누르면 연속으로 쳐요
+let total = 0;
+
+// ---------- 불꽃 조각 ----------
+const particles = [];
+const TRAIL_LEN = 10;
+
+class Particle {
+  constructor(x, y, angle, speed, hue, size, life) {
+    this.x = x; this.y = y;
+    this.vx = Math.cos(angle) * speed;
+    this.vy = Math.sin(angle) * speed;
+    this.hue = hue + (Math.random() * 30 - 15);
+    this.size = size;
+    this.life = life;
+    this.maxLife = life;
+    this.trail = [];               // 꼬리처럼 남는 빛
+    this.twinkle = Math.random() < 0.3;
+  }
+  update(dt) {
+    this.trail.push({ x: this.x, y: this.y });
+    if (this.trail.length > TRAIL_LEN) this.trail.shift();
+
+    // 천천히 흩어지도록: 공기 저항 크게, 중력은 약하게
+    const drag = Math.pow(0.965, dt);
+    this.vx *= drag;
+    this.vy *= drag;
+    this.vy += 0.035 * dt;
+    this.x += this.vx * dt;
+    this.y += this.vy * dt;
+    this.life -= dt;
+  }
+  draw() {
+    const t = Math.max(this.life / this.maxLife, 0);
+    let alpha = t;
+    if (this.twinkle && Math.random() < 0.3) alpha *= 0.2;
+
+    // 꼬리
+    if (this.trail.length > 1) {
+      ctx.beginPath();
+      ctx.moveTo(this.trail[0].x, this.trail[0].y);
+      for (let i = 1; i < this.trail.length; i++) ctx.lineTo(this.trail[i].x, this.trail[i].y);
+      ctx.lineTo(this.x, this.y);
+      ctx.strokeStyle = `hsla(${this.hue}, 100%, 60%, ${alpha * 0.55})`;
+      ctx.lineWidth = this.size * 0.9;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+    }
+    // 머리(밝은 점)
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.size * (0.6 + t * 0.6), 0, Math.PI * 2);
+    ctx.fillStyle = `hsla(${this.hue}, 100%, ${70 + t * 20}%, ${alpha})`;
+    ctx.fill();
+  }
+}
+
+// 터지는 순간 번쩍이는 빛
+const flashes = [];
+
+function explode(x, y) {
+  const now = performance.now();
+  if (now - lastClick < COMBO_WINDOW) combo++;
+  else combo = 0;
+  lastClick = now;
+
+  power = Math.min(power + 0.12, 1);
+
+  // 클릭한 곳에서 큰 불꽃 하나
+  const h = nextHue();
+  burst(x, y, h, 1);
+
+  // 주변에 작은 불꽃 여러 개가 조금씩 늦게 터져요 (힘이 셀수록 더 많이)
+  const extra = 3 + Math.floor(power * 4);  // 3 ~ 7개
+  const spread = 90 + power * 120;
+  for (let i = 0; i < extra; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const d = spread * (0.5 + Math.random() * 0.5);
+    const ex = x + Math.cos(a) * d;
+    const ey = y + Math.sin(a) * d;
+    const eh = nextHue();
+    setTimeout(() => burst(ex, ey, eh, 0.55), 80 + i * 90 + Math.random() * 60);
+  }
+
+  total += 1 + extra;
+  countEl.textContent = total;
+
+  if (combo >= 2) {
+    comboEl.textContent = `${combo + 1}연속!`;
+    comboEl.style.color = `hsl(${h}, 100%, 70%)`;
+    comboEl.style.opacity = 1;
+  }
+  if (total >= 8) guideEl.style.opacity = 0.35; // 익숙해지면 안내를 흐리게
+}
+
+// 한 자리에서 불꽃 하나를 터뜨려요. sizeRatio는 크기 비율(1이 기본)
+function burst(x, y, h, sizeRatio) {
+  if (particles.length > 6000) return;   // 너무 많으면 컴퓨터가 느려져서 잠깐 쉬어요
+  const scale = (1 + power * 2.2) * sizeRatio; // 최대 3.2배까지 커져요
+  const count = Math.floor((70 + 160 * power) * (0.5 + sizeRatio * 0.5));
+  const baseSpeed = 3.2 * scale;
+  const size = 1.6 + power * 1.4;
+  const life = 90 + power * 70;
+
+  for (let i = 0; i < count; i++) {
+    const angle = (Math.PI * 2 * i) / count + Math.random() * 0.1;
+    const speed = baseSpeed * (0.35 + Math.random() * 0.65);
+    particles.push(new Particle(x, y, angle, speed, h, size, life * (0.7 + Math.random() * 0.5)));
+  }
+  // 힘이 세면 다른 색 안쪽 고리도 함께
+  if (power > 0.45) {
+    const h2 = (h + 180) % 360;
+    const inner = Math.floor(count * 0.4);
+    for (let i = 0; i < inner; i++) {
+      const angle = (Math.PI * 2 * i) / inner;
+      particles.push(new Particle(x, y, angle, baseSpeed * 0.45, h2, size * 0.9, life * 0.8));
+    }
+  }
+  flashes.push({ x, y, r: 40 * scale, hue: h, a: 0.6 });
+}
+
+canvas.addEventListener('pointerdown', e => explode(e.clientX, e.clientY));
+
+// ---------- 그리기 반복 ----------
+let prev = performance.now();
+function loop(now) {
+  const dt = Math.min((now - prev) / 16.67, 3); // 60fps 기준 1
+  prev = now;
+
+  // 반투명하게 덮어서 지나간 빛이 천천히 사라지게
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.fillStyle = 'rgba(5, 6, 15, 0.18)';
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.globalCompositeOperation = 'lighter';
+
+  for (let i = flashes.length - 1; i >= 0; i--) {
+    const f = flashes[i];
+    const g = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, f.r);
+    g.addColorStop(0, `hsla(${f.hue}, 100%, 85%, ${f.a})`);
+    g.addColorStop(1, `hsla(${f.hue}, 100%, 50%, 0)`);
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2); ctx.fill();
+    f.a -= 0.05 * dt;
+    f.r *= 1 + 0.02 * dt;
+    if (f.a <= 0) flashes.splice(i, 1);
+  }
+
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.update(dt);
+    p.draw();
+    if (p.life <= 0 || p.y > H + 50) particles.splice(i, 1);
+  }
+
+  // 누르지 않으면 힘이 천천히 빠져요
+  if (now - lastClick > COMBO_WINDOW) {
+    power = Math.max(power - 0.006 * dt, 0);
+    if (comboEl.style.opacity !== '0') comboEl.style.opacity = 0;
+  }
+  powerEl.style.width = (power * 100) + '%';
+
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
